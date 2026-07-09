@@ -86,7 +86,19 @@ func (c *Channel) sendFile(ctx context.Context, sess *protocol.Session, chatID s
 
 func (c *Channel) sendChunkedText(ctx context.Context, sess *protocol.Session, chatID string, threadType protocol.ThreadType, text string) error {
 	for _, chunk := range channels.ChunkMarkdown(text, maxTextLength) {
-		if _, err := protocol.SendMessage(ctx, sess, chatID, threadType, chunk); err != nil {
+		// Mentions are resolved per-chunk (not on the full text before
+		// chunking) so pos/len never need remapping across a chunk split —
+		// see mentions.go's resolveMentions doc comment.
+		outChunk, mentions := chunk, []protocol.Mention(nil)
+		if threadType == protocol.ThreadTypeGroup && mentionRe.MatchString(chunk) {
+			members, contacts, err := c.mentionCandidates(ctx, chatID)
+			if err != nil {
+				slog.Warn("zalo_personal: mention resolution failed, sending literal text", "chat_id", chatID, "error", err)
+			} else {
+				outChunk, mentions = resolveMentions(chunk, members, contacts)
+			}
+		}
+		if _, err := protocol.SendMessage(ctx, sess, chatID, threadType, outChunk, mentions...); err != nil {
 			return err
 		}
 	}

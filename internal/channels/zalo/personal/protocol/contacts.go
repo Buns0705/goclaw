@@ -25,6 +25,14 @@ type GroupListInfo struct {
 	TotalMember int    `json:"totalMember"`
 }
 
+// GroupMemberInfo is a single roster entry for a group, used to resolve
+// outbound @mentions to a real member UID (see personal/mentions.go).
+type GroupMemberInfo struct {
+	UserID      string `json:"id"`
+	DisplayName string `json:"dName"`
+	ZaloName    string `json:"zaloName"`
+}
+
 // FetchFriends fetches the authenticated user's friend list from Zalo.
 func FetchFriends(ctx context.Context, sess *Session) ([]FriendInfo, error) {
 	baseURL := getServiceURL(sess, "profile")
@@ -244,6 +252,72 @@ func fetchGroupDetails(ctx context.Context, sess *Session, gridVerMap map[string
 		})
 	}
 	return groups, nil
+}
+
+// FetchGroupMembers fetches the current member roster of a single group.
+// Reuses the same getmg-v2 endpoint as fetchGroupDetails, but reads the
+// currentMems field of the response that fetchGroupDetails discards — see
+// zca-js's GroupInfo.currentMems for the response shape this ports.
+func FetchGroupMembers(ctx context.Context, sess *Session, groupID string) ([]GroupMemberInfo, error) {
+	baseURL := getServiceURL(sess, "group")
+	if baseURL == "" {
+		return nil, fmt.Errorf("zalo_personal: no group service URL")
+	}
+
+	gridVerJSON, err := json.Marshal(map[string]int{groupID: 0})
+	if err != nil {
+		return nil, err
+	}
+	payload := map[string]any{"gridVerMap": string(gridVerJSON)}
+
+	encData, err := encryptPayload(sess, payload)
+	if err != nil {
+		return nil, fmt.Errorf("zalo_personal: encrypt group members payload: %w", err)
+	}
+
+	reqURL := makeURL(sess, baseURL+"/api/group/getmg-v2", nil, true)
+	form := buildFormBody(map[string]string{"params": encData})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, form)
+	if err != nil {
+		return nil, err
+	}
+	setDefaultHeaders(req, sess)
+
+	resp, err := sess.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("zalo_personal: fetch group members: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var envelope Response[*string]
+	if err := readJSON(resp, &envelope); err != nil {
+		return nil, fmt.Errorf("zalo_personal: parse group members response: %w", err)
+	}
+	if envelope.ErrorCode != 0 {
+		return nil, fmt.Errorf("zalo_personal: group members error code %d: %s", envelope.ErrorCode, envelope.ErrorMessage)
+	}
+	if envelope.Data == nil {
+		return nil, nil
+	}
+
+	plain, err := decryptDataField(sess, *envelope.Data)
+	if err != nil {
+		return nil, fmt.Errorf("zalo_personal: decrypt group members: %w", err)
+	}
+
+	var result struct {
+		GridInfoMap map[string]struct {
+			CurrentMems []GroupMemberInfo `json:"currentMems"`
+		} `json:"gridInfoMap"`
+	}
+	if err := json.Unmarshal(plain, &result); err != nil {
+		return nil, fmt.Errorf("zalo_personal: parse group members: %w", err)
+	}
+	info, ok := result.GridInfoMap[groupID]
+	if !ok {
+		return nil, fmt.Errorf("zalo_personal: group %s not found in response", groupID)
+	}
+	return info.CurrentMems, nil
 }
 
 // decryptDataField decrypts an encrypted base64 data string from Zalo API response.

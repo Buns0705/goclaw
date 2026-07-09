@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -101,6 +102,62 @@ func TestIsImageFile(t *testing.T) {
 				t.Errorf("IsImageFile(%q) = %v, want %v", tt.path, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestBuildMentionInfo(t *testing.T) {
+	tests := []struct {
+		name       string
+		threadType ThreadType
+		mentions   []Mention
+		wantEmpty  bool
+	}{
+		{"no mentions", ThreadTypeGroup, nil, true},
+		{"DM ignores mentions", ThreadTypeUser, []Mention{{UID: "123456789", Pos: 0, Len: 5}}, true},
+		{"invalid pos filtered", ThreadTypeGroup, []Mention{{UID: "123456789", Pos: -1, Len: 5}}, true},
+		{"invalid len filtered", ThreadTypeGroup, []Mention{{UID: "123456789", Pos: 0, Len: 0}}, true},
+		{"empty uid filtered", ThreadTypeGroup, []Mention{{UID: "", Pos: 0, Len: 5}}, true},
+		{"valid group mention", ThreadTypeGroup, []Mention{{UID: "123456789", Pos: 3, Len: 5}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := buildMentionInfo(tt.threadType, tt.mentions)
+			if tt.wantEmpty {
+				if got != "" {
+					t.Errorf("buildMentionInfo() = %q, want empty", got)
+				}
+				return
+			}
+			if got == "" {
+				t.Fatal("buildMentionInfo() = empty, want non-empty JSON")
+			}
+			var decoded []struct {
+				Pos  int    `json:"pos"`
+				UID  string `json:"uid"`
+				Len  int    `json:"len"`
+				Type int    `json:"type"`
+			}
+			if err := json.Unmarshal([]byte(got), &decoded); err != nil {
+				t.Fatalf("buildMentionInfo() produced invalid JSON: %v", err)
+			}
+			if len(decoded) != 1 || decoded[0].UID != "123456789" || decoded[0].Type != 0 {
+				t.Errorf("buildMentionInfo() decoded = %+v, want single individual mention", decoded)
+			}
+		})
+	}
+}
+
+func TestBuildMentionInfo_AllMentionDerivesType1(t *testing.T) {
+	got := buildMentionInfo(ThreadTypeGroup, []Mention{{UID: "-1", Pos: 0, Len: 4}})
+	var decoded []struct {
+		UID  string `json:"uid"`
+		Type int    `json:"type"`
+	}
+	if err := json.Unmarshal([]byte(got), &decoded); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if len(decoded) != 1 || decoded[0].Type != 1 {
+		t.Errorf("decoded = %+v, want type=1 for uid=-1 (@all)", decoded)
 	}
 }
 

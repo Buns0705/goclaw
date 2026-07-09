@@ -9,18 +9,74 @@ import (
 	"time"
 )
 
-// SendMessage sends a text message to a user or group.
+// Mention describes an outbound @mention to embed in a group message via
+// the mentionInfo wire field (see buildMentionInfo). Pos/Len are UTF-16
+// code-unit offsets into the message text (Zalo's reference client, zca-js,
+// is JS and computes them against a JS string) — callers must convert with
+// unicode/utf16, not Go byte or rune counts.
+type Mention struct {
+	UID string
+	Pos int
+	Len int
+}
+
+// buildMentionInfo renders mentions into the JSON-stringified wire format
+// Zalo expects, or "" if there is nothing valid to send. Mentions are
+// silently dropped for DMs — Zalo's own client only honors mentionInfo on
+// group sends. Type is derived (not caller-supplied): zca-js's reference
+// implementation only sets type:1 for uid=="-1" (@all); every other UID is
+// an individual mention (type:0).
+func buildMentionInfo(threadType ThreadType, mentions []Mention) string {
+	if threadType != ThreadTypeGroup || len(mentions) == 0 {
+		return ""
+	}
+	type wireMention struct {
+		Pos  int    `json:"pos"`
+		UID  string `json:"uid"`
+		Len  int    `json:"len"`
+		Type int    `json:"type"`
+	}
+	wire := make([]wireMention, 0, len(mentions))
+	for _, m := range mentions {
+		if m.Pos < 0 || m.UID == "" || m.Len <= 0 {
+			continue // mirrors zca-js's own handleMentions sanity filter
+		}
+		typ := 0
+		if m.UID == "-1" {
+			typ = 1
+		}
+		wire = append(wire, wireMention{Pos: m.Pos, UID: m.UID, Len: m.Len, Type: typ})
+	}
+	if len(wire) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(wire)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+// SendMessage sends a text message to a user or group, optionally with
+// native @mentions (group threads only — see buildMentionInfo).
 // threadID: user UID (DM) or group ID (group).
-func SendMessage(ctx context.Context, sess *Session, threadID string, threadType ThreadType, text string) (string, error) {
+func SendMessage(ctx context.Context, sess *Session, threadID string, threadType ThreadType, text string, mentions ...Mention) (string, error) {
 	if text == "" {
 		return "", fmt.Errorf("zalo_personal: message text cannot be empty")
 	}
+
+	mentionInfo := buildMentionInfo(threadType, mentions)
 
 	serviceKey := "chat"
 	apiPath := "/api/message/sms"
 	if threadType == ThreadTypeGroup {
 		serviceKey = "group"
 		apiPath = "/api/group/sendmsg"
+		if mentionInfo != "" {
+			// Zalo switches endpoints when a message carries mentions
+			// instead of adding a flag to the existing sendmsg path.
+			apiPath = "/api/group/mention"
+		}
 	}
 
 	baseURL := getServiceURL(sess, serviceKey)
@@ -40,6 +96,9 @@ func SendMessage(ctx context.Context, sess *Session, threadID string, threadType
 	} else {
 		payload["toid"] = threadID
 		payload["imei"] = sess.IMEI
+	}
+	if mentionInfo != "" {
+		payload["mentionInfo"] = mentionInfo
 	}
 
 	// Encrypt payload with session secret key

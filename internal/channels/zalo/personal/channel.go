@@ -112,6 +112,30 @@ func (c *Channel) ListGroups(ctx context.Context) ([]channels.GroupInfo, error) 
 	return out, nil
 }
 
+// ListGroupMembers implements channels.GroupMemberProvider — returns the
+// roster of a Zalo group so the agent can resolve a person's name to a UID
+// for @mention conversion (see mentions.go). Unlike ListGroups this is not
+// cached/warmed on Start: group membership is fetched fresh on every call.
+func (c *Channel) ListGroupMembers(ctx context.Context, chatID string) ([]channels.GroupMember, error) {
+	sess := c.session()
+	if sess == nil {
+		return nil, fmt.Errorf("zalo_personal: not connected")
+	}
+	members, err := protocol.FetchGroupMembers(ctx, sess, chatID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]channels.GroupMember, len(members))
+	for i, m := range members {
+		name := m.DisplayName
+		if name == "" {
+			name = m.ZaloName
+		}
+		out[i] = channels.GroupMember{MemberID: m.UserID, Name: name}
+	}
+	return out, nil
+}
+
 // Start authenticates and begins listening for Zalo messages.
 func (c *Channel) Start(ctx context.Context) error {
 	if gh := c.GroupHistory(); gh != nil {

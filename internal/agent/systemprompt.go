@@ -216,7 +216,7 @@ var coreToolSummaries = map[string]string{
 	"create_audio":           "Generate music or sound effects from text descriptions using AI",
 	"knowledge_graph_search": "Find people, projects, and their connections — use for relationship questions (who works with whom, project dependencies) that memory_search may miss",
 	"team_tasks":             "Team task board — track progress, manage dependencies (spawn auto-creates delegation tasks)",
-	"list_group_members":     "List all members of the current group chat (Feishu/Lark only)",
+	"list_group_members":     "List all members of the current group chat (Feishu/Lark, Zalo Personal) — use @member_id in a message to @mention them (Zalo: contacts only)",
 	"zalo_list_groups":       "List all Zalo groups the account belongs to (group_id + name) — resolve a group's real ID before sending/forwarding to it by name (Zalo only)",
 	"create_forum_topic":     "Create a forum topic in a Telegram supergroup",
 	"delegate":               "Delegate a task to a linked agent (requires agent_links). See ## Delegation Targets for available agents",
