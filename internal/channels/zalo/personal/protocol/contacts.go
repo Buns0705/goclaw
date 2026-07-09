@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 )
 
 // FriendInfo is a minimal friend/contact record for the picker UI.
@@ -255,10 +256,27 @@ func fetchGroupDetails(ctx context.Context, sess *Session, gridVerMap map[string
 }
 
 // FetchGroupMembers fetches the current member roster of a single group.
-// Reuses the same getmg-v2 endpoint as fetchGroupDetails, but reads the
-// currentMems field of the response that fetchGroupDetails discards — see
-// zca-js's GroupInfo.currentMems for the response shape this ports.
+// Two calls, mirroring zca-js: getmg-v2's currentMems/memberIds fields are
+// only populated as a DELTA against a caller-supplied per-member version,
+// so a version-0 request (same "force full data" trick as FetchGroups)
+// gets them back empty — the only thing it reliably returns is memVerList
+// ("<uid>_<version>" pairs for every member). A second call to the profile
+// service's group/members endpoint (zca-js's getGroupMembersInfo) resolves
+// those UIDs to display names.
 func FetchGroupMembers(ctx context.Context, sess *Session, groupID string) ([]GroupMemberInfo, error) {
+	uids, err := fetchGroupMemberIDs(ctx, sess, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if len(uids) == 0 {
+		return nil, nil
+	}
+	return fetchGroupMemberProfiles(ctx, sess, uids)
+}
+
+// fetchGroupMemberIDs returns the member UIDs of a group via getmg-v2's
+// memVerList field (stripping the "_<version>" suffix each entry carries).
+func fetchGroupMemberIDs(ctx context.Context, sess *Session, groupID string) ([]string, error) {
 	baseURL := getServiceURL(sess, "group")
 	if baseURL == "" {
 		return nil, fmt.Errorf("zalo_personal: no group service URL")
@@ -285,16 +303,16 @@ func FetchGroupMembers(ctx context.Context, sess *Session, groupID string) ([]Gr
 
 	resp, err := sess.Client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("zalo_personal: fetch group members: %w", err)
+		return nil, fmt.Errorf("zalo_personal: fetch group member ids: %w", err)
 	}
 	defer resp.Body.Close()
 
 	var envelope Response[*string]
 	if err := readJSON(resp, &envelope); err != nil {
-		return nil, fmt.Errorf("zalo_personal: parse group members response: %w", err)
+		return nil, fmt.Errorf("zalo_personal: parse group member ids response: %w", err)
 	}
 	if envelope.ErrorCode != 0 {
-		return nil, fmt.Errorf("zalo_personal: group members error code %d: %s", envelope.ErrorCode, envelope.ErrorMessage)
+		return nil, fmt.Errorf("zalo_personal: group member ids error code %d: %s", envelope.ErrorCode, envelope.ErrorMessage)
 	}
 	if envelope.Data == nil {
 		return nil, nil
@@ -302,22 +320,96 @@ func FetchGroupMembers(ctx context.Context, sess *Session, groupID string) ([]Gr
 
 	plain, err := decryptDataField(sess, *envelope.Data)
 	if err != nil {
-		return nil, fmt.Errorf("zalo_personal: decrypt group members: %w", err)
+		return nil, fmt.Errorf("zalo_personal: decrypt group member ids: %w", err)
 	}
 
 	var result struct {
 		GridInfoMap map[string]struct {
-			CurrentMems []GroupMemberInfo `json:"currentMems"`
+			MemVerList []string `json:"memVerList"`
 		} `json:"gridInfoMap"`
 	}
 	if err := json.Unmarshal(plain, &result); err != nil {
-		return nil, fmt.Errorf("zalo_personal: parse group members: %w", err)
+		return nil, fmt.Errorf("zalo_personal: parse group member ids: %w", err)
 	}
 	info, ok := result.GridInfoMap[groupID]
 	if !ok {
 		return nil, fmt.Errorf("zalo_personal: group %s not found in response", groupID)
 	}
-	return info.CurrentMems, nil
+
+	uids := make([]string, 0, len(info.MemVerList))
+	for _, mv := range info.MemVerList {
+		uid := mv
+		if i := strings.LastIndexByte(mv, '_'); i >= 0 {
+			uid = mv[:i]
+		}
+		uids = append(uids, uid)
+	}
+	return uids, nil
+}
+
+// fetchGroupMemberProfiles resolves member UIDs to display names via the
+// profile service's group/members endpoint (zca-js's getGroupMembersInfo).
+func fetchGroupMemberProfiles(ctx context.Context, sess *Session, uids []string) ([]GroupMemberInfo, error) {
+	baseURL := getServiceURL(sess, "profile")
+	if baseURL == "" {
+		return nil, fmt.Errorf("zalo_personal: no profile service URL")
+	}
+
+	pversions := make([]string, len(uids))
+	for i, id := range uids {
+		pversions[i] = id + "_0"
+	}
+	payload := map[string]any{"friend_pversion_map": pversions}
+
+	encData, err := encryptPayload(sess, payload)
+	if err != nil {
+		return nil, fmt.Errorf("zalo_personal: encrypt group member profiles payload: %w", err)
+	}
+
+	reqURL := makeURL(sess, baseURL+"/api/social/group/members", map[string]any{"params": encData}, true)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	setDefaultHeaders(req, sess)
+
+	resp, err := sess.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("zalo_personal: fetch group member profiles: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var envelope Response[*string]
+	if err := readJSON(resp, &envelope); err != nil {
+		return nil, fmt.Errorf("zalo_personal: parse group member profiles response: %w", err)
+	}
+	if envelope.ErrorCode != 0 {
+		return nil, fmt.Errorf("zalo_personal: group member profiles error code %d: %s", envelope.ErrorCode, envelope.ErrorMessage)
+	}
+	if envelope.Data == nil {
+		return nil, nil
+	}
+
+	plain, err := decryptDataField(sess, *envelope.Data)
+	if err != nil {
+		return nil, fmt.Errorf("zalo_personal: decrypt group member profiles: %w", err)
+	}
+
+	var result struct {
+		Profiles map[string]struct {
+			DisplayName string `json:"displayName"`
+			ZaloName    string `json:"zaloName"`
+		} `json:"profiles"`
+	}
+	if err := json.Unmarshal(plain, &result); err != nil {
+		return nil, fmt.Errorf("zalo_personal: parse group member profiles: %w", err)
+	}
+
+	out := make([]GroupMemberInfo, 0, len(result.Profiles))
+	for uid, p := range result.Profiles {
+		out = append(out, GroupMemberInfo{UserID: uid, DisplayName: p.DisplayName, ZaloName: p.ZaloName})
+	}
+	return out, nil
 }
 
 // decryptDataField decrypts an encrypted base64 data string from Zalo API response.
