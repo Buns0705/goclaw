@@ -77,3 +77,20 @@ func (c *ContactCollector) RefreshContact(ctx context.Context, channelType, chan
 func (c *ContactCollector) ResolveTenantUserID(ctx context.Context, channelType, senderID string) (string, error) {
 	return c.store.ResolveTenantUserID(ctx, channelType, senderID)
 }
+
+// KnownSenderIDs returns the subset of senderIDs that already exist as
+// collected contacts (tenant-scoped via context), as a set. Used by channels
+// to gate actions on "is this person already a known contact?" — e.g. the
+// Zalo outbound-mention conversion only tags users present in the contact
+// list.
+func (c *ContactCollector) KnownSenderIDs(ctx context.Context, senderIDs []string) (map[string]bool, error) {
+	contacts, err := c.store.GetContactsBySenderIDs(ctx, senderIDs)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(contacts))
+	for id := range contacts {
+		known[id] = true
+	}
+	return known, nil
+}

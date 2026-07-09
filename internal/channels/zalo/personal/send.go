@@ -95,7 +95,16 @@ func (c *Channel) sendChunkedText(ctx context.Context, sess *protocol.Session, c
 			if err != nil {
 				slog.Warn("zalo_personal: mention resolution failed, sending literal text", "chat_id", chatID, "error", err)
 			} else {
-				outChunk, mentions = resolveMentions(chunk, members, contacts)
+				var outcome mentionOutcome
+				outChunk, mentions, outcome = resolveMentions(chunk, members, contacts)
+				slog.Info("zalo_personal: mention resolution",
+					"chat_id", chatID,
+					"roster", len(members),
+					"contacts", len(contacts),
+					"converted", outcome.Converted,
+					"skipped_not_member", outcome.NotMember,
+					"skipped_not_contact", outcome.NotContact,
+				)
 			}
 		}
 		if _, err := protocol.SendMessage(ctx, sess, chatID, threadType, outChunk, mentions...); err != nil {

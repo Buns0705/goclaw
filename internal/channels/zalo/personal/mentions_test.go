@@ -33,9 +33,11 @@ func TestResolveMentions(t *testing.T) {
 			wantMentions: 1,
 		},
 		{
-			name:         "real member but not a contact — left literal",
+			// Contact gate fails → no notifying mention, but the reader must
+			// still see a name, never a raw numeric UID.
+			name:         "real member but not a contact — name substituted, no mention",
 			text:         "nhắc @222222222 việc họp",
-			wantText:     "nhắc @222222222 việc họp",
+			wantText:     "nhắc @Member Two việc họp",
 			wantMentions: 0,
 		},
 		{
@@ -60,7 +62,7 @@ func TestResolveMentions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gotText, gotMentions := resolveMentions(tt.text, members, contacts)
+			gotText, gotMentions, _ := resolveMentions(tt.text, members, contacts)
 			if gotText != tt.wantText {
 				t.Errorf("resolveMentions() text = %q, want %q", gotText, tt.wantText)
 			}
@@ -83,8 +85,21 @@ func TestResolveMentions(t *testing.T) {
 	}
 }
 
+func TestResolveMentions_OutcomeCounts(t *testing.T) {
+	members := []channels.GroupMember{
+		{MemberID: "111111111", Name: "Vân"},
+		{MemberID: "222222222", Name: "Member Two"},
+	}
+	contacts := map[string]bool{"111111111": true}
+
+	_, _, outcome := resolveMentions("@111111111 @222222222 @999999999", members, contacts)
+	if outcome.Converted != 1 || outcome.NotContact != 1 || outcome.NotMember != 1 {
+		t.Errorf("outcome = %+v, want Converted=1 NotContact=1 NotMember=1", outcome)
+	}
+}
+
 func TestResolveMentions_NoCandidates(t *testing.T) {
-	text, mentions := resolveMentions("plain text, no at-sign", nil, nil)
+	text, mentions, _ := resolveMentions("plain text, no at-sign", nil, nil)
 	if text != "plain text, no at-sign" {
 		t.Errorf("text changed unexpectedly: %q", text)
 	}
